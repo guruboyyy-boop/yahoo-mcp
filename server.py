@@ -320,22 +320,42 @@ async def list_folders() -> str:
 # ---------- HTTP app with token check ----------
 
 class TokenGate:
-    """Lasă să treacă doar cererile cu antetul Authorization: Bearer <MCP_TOKEN>.
+    """Două moduri de acces, oricare e suficient:
+      1. cheia în adresă:  https://…onrender.com/<MCP_TOKEN>/mcp   (recomandat pentru Claude)
+      2. antetul           Authorization: Bearer <MCP_TOKEN>  pe  /mcp
+    Orice altceva primește 404 (nu 401), ca Claude să nu creadă că serverul cere OAuth.
     /health răspunde mereu "ok" (pentru pinguri care țin serverul treaz)."""
 
     def __init__(self, app, token: str):
         self.app = app
-        self.expected = f"Bearer {token}".encode()
+        self.token = token.encode()
+        self.bearer = b"Bearer " + self.token
+        self.prefix = "/" + token
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        if scope.get("path") in ("/health", "/"):
+        path = scope.get("path", "")
+        if path in ("/health", "/"):
             return await _plain(send, 200, b"ok")
-        got = dict(scope.get("headers") or []).get(b"authorization", b"")
-        if not hmac.compare_digest(got, self.expected):
-            return await _plain(send, 401, b"unauthorized")
-        return await self.app(scope, receive, send)
+
+        # 1) cheia în adresă: /<token>/mcp  ->  /mcp
+        if path.startswith(self.prefix + "/") or path == self.prefix:
+            rest = path[len(self.prefix):] or "/"
+            if hmac.compare_digest(path[:len(self.prefix)].encode(), self.prefix.encode()) and rest.startswith("/mcp"):
+                scope = dict(scope)
+                scope["path"] = rest
+                scope["raw_path"] = rest.encode()
+                return await self.app(scope, receive, send)
+            return await _plain(send, 404, b"not found")
+
+        # 2) antetul Authorization pe /mcp
+        if path.startswith("/mcp"):
+            got = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if got and hmac.compare_digest(got, self.bearer):
+                return await self.app(scope, receive, send)
+
+        return await _plain(send, 404, b"not found")
 
 
 async def _plain(send, status: int, body: bytes) -> None:
