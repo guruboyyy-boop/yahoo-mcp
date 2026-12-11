@@ -343,6 +343,9 @@ class TokenGate:
         if path.startswith(self.prefix + "/") or path == self.prefix:
             rest = path[len(self.prefix):] or "/"
             if hmac.compare_digest(path[:len(self.prefix)].encode(), self.prefix.encode()) and rest.startswith("/mcp"):
+                if scope.get("method") in ("GET", "HEAD"):
+                    # fără flux SSE deschis la nesfârșit: clienții MCP acceptă 405 aici
+                    return await _plain(send, 405, b"method not allowed", [(b"allow", b"POST, DELETE")])
                 scope = dict(scope)
                 scope["path"] = rest
                 scope["raw_path"] = rest.encode()
@@ -358,9 +361,10 @@ class TokenGate:
         return await _plain(send, 404, b"not found")
 
 
-async def _plain(send, status: int, body: bytes) -> None:
-    await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode())]})
+async def _plain(send, status: int, body: bytes, extra_headers=None) -> None:
+    headers = [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode())]
+    headers += extra_headers or []
+    await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": body})
 
 
